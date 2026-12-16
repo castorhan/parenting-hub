@@ -1,71 +1,11 @@
-// v2: 앱 껍데기 + CDN(스타일·차트·폰트) 캐시 → 오프라인·지하철에서도 열림
-const CACHE_NAME = 'parenting-hub-v5';
-const LOCAL_ASSETS = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
-const CDN_HOSTS = [
-  'cdn.tailwindcss.com',
-  'cdn.jsdelivr.net',
-  'fonts.googleapis.com',
-  'fonts.gstatic.com',
-  'www.gstatic.com'
-];
-
-self.addEventListener('install', (event) => {
-  self.skipWaiting();
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) =>
-      // 파일 하나(예: 아이콘)가 없어도 나머지는 캐시되도록 개별 저장
-      Promise.all(LOCAL_ASSETS.map((url) => cache.add(url).catch(() => {})))
-    )
-  );
-});
-
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
-  );
-  self.clients.claim();
-});
-
-self.addEventListener('fetch', (event) => {
-  const req = event.request;
-  if (req.method !== 'GET') return;
-  const url = new URL(req.url);
-
-  // CDN 리소스: 캐시 우선 + 백그라운드 갱신 (cross-origin opaque 응답도 저장)
-  if (CDN_HOSTS.includes(url.hostname)) {
-    event.respondWith(
-      caches.open(CACHE_NAME).then((cache) =>
-        cache.match(req).then((cached) => {
-          const network = fetch(req)
-            .then((res) => {
-              if (res && (res.ok || res.type === 'opaque')) cache.put(req, res.clone());
-              return res;
-            })
-            .catch(() => cached);
-          return cached || network;
-        })
-      )
-    );
-    return;
-  }
-
-  // 같은 출처(앱 파일): 네트워크 우선, 실패 시 캐시
-  if (url.origin === self.location.origin) {
-    event.respondWith(
-      fetch(req)
-        .then((res) => {
-          if (res && res.status === 200) {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
-          }
-          return res;
-        })
-        .catch(() =>
-          caches.match(req).then((hit) => hit || (req.mode === 'navigate' ? caches.match('./index.html') : undefined))
-        )
-    );
-  }
-  // 그 밖의 요청(Firebase 동기화 등)은 건드리지 않음
+/* 서비스 워커 V3.1: 앱 껍데기(정적 파일)만 캐시한다. 의료기록·사진·Firebase 응답·교차 출처 요청은 절대 캐시하지 않는다. */
+const VER = 'fh3-v3.1.1';
+const SHELL = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
+self.addEventListener('install', e => { e.waitUntil(caches.open(VER).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
+self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('fh3-') && k !== VER).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
+self.addEventListener('fetch', e => {
+  const req = e.request; const url = new URL(req.url);
+  if (req.method !== 'GET' || url.origin !== self.location.origin) return;
+  if (!SHELL.some(p => url.pathname.endsWith(p.replace('./', '')) || (p === './' && url.pathname.endsWith('/')))) return;
+  e.respondWith(fetch(req).then(r => { if (r.ok) { const c = r.clone(); caches.open(VER).then(ca => ca.put(req, c)); } return r; }).catch(() => caches.match(req).then(m => m || caches.match('./index.html'))));
 });
