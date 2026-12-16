@@ -1,4 +1,4 @@
-const VER = 'fh3-v3.1.2';
+const VER = 'fh3-v3.2.0';
 const PRECACHE = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
