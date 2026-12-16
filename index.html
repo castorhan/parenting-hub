@@ -93,7 +93,16 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   <nav id="nav" class="nav" aria-label="주요 메뉴"></nav>
   <div id="modal" class="modal" aria-hidden="true"></div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script>/* js/data/ingredients.js */
+  <script>/* Firebase 웹 앱 설정(공개 값이며 비밀키가 아니에요). 비워 두면 '로컬 모드'로만 동작해요.
+   Firebase 콘솔 > 프로젝트 설정 > 내 앱(웹)의 firebaseConfig 값을 아래에 붙여 넣으세요. 자세한 방법은 docs/설치_및_Firebase_설정.md */
+window.FH_FIREBASE_CONFIG = null;
+/* 예:
+window.FH_FIREBASE_CONFIG = { apiKey:"...", authDomain:"...firebaseapp.com", projectId:"...", storageBucket:"...", messagingSenderId:"...", appId:"..." };
+window.FH_FIREBASE_REGION = "asia-northeast3";
+*/
+
+;
+/* js/data/ingredients.js */
 /* 식재료 카탈로그. 레시피는 반드시 여기의 id 만 참조한다.
    행: [id, 이름, 분류, 알레르기키(쉼표), 냉장 기본 보관일(소비기한 입력 보조, 참고값), 단위]
    알레르기 키: egg milk buckwheat peanut soy wheat mackerel crab shrimp pork peach tomato sulfite walnut chicken beef squid shellfish pinenut fish sesame treenut oat
@@ -2282,16 +2291,6 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
 })(typeof window !== 'undefined' ? window : globalThis);
 
 ;
-/* js/firebase-config.js */
-/* Firebase 웹 앱 설정(공개 값이며 비밀키가 아니에요). 비워 두면 '로컬 모드'로만 동작해요.
-   Firebase 콘솔 > 프로젝트 설정 > 내 앱(웹)의 firebaseConfig 값을 아래에 붙여 넣으세요. 자세한 방법은 docs/설치_및_Firebase_설정.md */
-window.FH_FIREBASE_CONFIG = null;
-/* 예:
-window.FH_FIREBASE_CONFIG = { apiKey:"...", authDomain:"...firebaseapp.com", projectId:"...", storageBucket:"...", messagingSenderId:"...", appId:"..." };
-window.FH_FIREBASE_REGION = "asia-northeast3";
-*/
-
-;
 /* js/ui-core.js */
 /* UI 공통 틀. 각 화면 파일은 FH.views[이름] = {render(), bind(root)} 와 FH.actions['이름.동작'] 만 등록한다.
    모든 사용자 입력은 FH.esc() 로 이스케이프해서 HTML 에 넣는다. innerHTML 에 날 문자열 금지. */
@@ -2533,7 +2532,7 @@ window.FH_FIREBASE_REGION = "asia-northeast3";
 /* js/views/today.js */
 /* 오늘(홈) 화면: 통합 검색 · 아이 카드 · 오늘의 맞춤 추천 · 응급 빠른 연결 · 이번 주 검진/접종 · 오늘 식단 · 메모 · 루틴 · 체온/약 시각 기록 */
 (function (g) {
-  const FH = g.FH, D = g.FHDates, S = g.FHSchedule, R = g.FHRec;
+  const FH = g.FH, R = g.FHRec;
   const esc = FH.esc, can = () => FH.store.canEdit();
   const SYNS = {
     '열': ['열', '발열', '해열', '체온', '고열'],
@@ -2550,7 +2549,7 @@ window.FH_FIREBASE_REGION = "asia-northeast3";
   const getPref = (cid, rid) => { const r = FH.store.get(`rpref_${cid}_${rid}`); return r && !r.deleted && r.data ? r.data.pref : ''; };
 
   function expandTerms(raw) {
-    const q = raw.trim().toLowerCase();
+    const q = (raw || '').trim().toLowerCase();
     if (!q) return [];
     const terms = new Set([q]);
     Object.keys(SYNS).forEach(k => { if (q.includes(k)) SYNS[k].forEach(s => terms.add(s)); });
@@ -2561,8 +2560,9 @@ window.FH_FIREBASE_REGION = "asia-northeast3";
     const terms = expandTerms(raw);
     if (!terms.length) return '';
     const match = txt => { const s = (txt || '').toLowerCase(); return terms.some(t => s.includes(t)); };
+    const ingMap = R && R.ingMap ? R.ingMap() : {};
     const ency = (g.DATA.ency || []).filter(e => match([e.title, e.summary, e.category, (e.tags || []).join(' '), e.situation].join(' '))).slice(0, 5);
-    const rec = (g.DATA.recipes || []).filter(r => match([r.name, (r.tags || []).join(' '), (r.ingredients || []).map(x => ((R && R.ingMap()[x.id]) || {}).name || '').join(' ')].join(' '))).slice(0, 5);
+    const rec = (g.DATA.recipes || []).filter(r => match([r.name, (r.tags || []).join(' '), (r.ingredients || []).map(x => (ingMap[x.id] || {}).name || '').join(' ')].join(' '))).slice(0, 5);
     const play = (g.DATA.play || []).filter(p => match([p.title, p.area, (p.materials || []).join(' '), (p.steps || []).join(' ')].join(' '))).slice(0, 4);
     const memos = FH.store.list('memo').filter(m => match(m.data && m.data.text)).slice(0, 3);
     const notes = FH.store.list('ency_note').filter(n => match(n.data && n.data.note)).slice(0, 3);
@@ -2623,33 +2623,40 @@ window.FH_FIREBASE_REGION = "asia-northeast3";
   }
 
   function childSummary(c) {
-    const st = c.ageMonths != null && g.DATA.stages.find(s => c.ageMonths >= s.minMonths && c.ageMonths <= s.maxMonths);
+    const fg = (R && c.ageMonths != null) ? R.feedingFor(c.ageMonths) : null;
+    const ms = (R && c.ageMonths != null) ? R.milestoneFor(c.ageMonths) : null;
+    const stageText = [fg ? `식사: ${fg.title}` : '', ms ? `발달 체크: ${ms.month}개월` : ''].filter(Boolean).join(' · ');
+    const allergens = (g.DATA && g.DATA.allergens) || {};
     const al = c.allergyChecked
-      ? (c.allergies.length ? c.allergies.map(k => `<span class="tag r">${esc(g.DATA.allergens[k] || k)}</span>`).join('') : '<span class="tag o">알레르기 없음 확인</span>')
+      ? ((c.allergies || []).length ? c.allergies.map(k => `<span class="tag r">${esc(allergens[k] || k)}</span>`).join('') : '<span class="tag o">알레르기 없음 확인</span>')
       : '<span class="tag w">알레르기 확인 전</span>';
     return `<div class="card" style="border-left:5px solid ${c.color}">
       <div class="row sp"><div><b style="font-size:1.05rem">${esc(c.name)}</b> <span class="mu sm">${esc(FH.fmtDate(c.birth))}${c.sex ? ` · ${c.sex === 'female' ? '여아' : '남아'}` : ''}</span></div>
       ${can() ? `<button class="btn sm ghost" data-act="child.edit" data-id="${esc(c.id)}">수정</button>` : ''}</div>
       <div class="big">${esc(c.age.text)}</div>
-      <div class="sm mu">${st ? `현재 단계: ${esc(st.label)} (${esc(st.title)})` : ''}</div>
+      ${stageText ? `<div class="sm mu">${esc(stageText)}</div>` : ''}
       <div style="margin-top:6px">${al}</div>
     </div>`;
   }
 
   function upcoming(cs) {
     const today = FH.today(); const out = [];
+    if (!R) return `<p class="mu sm">일정 정보를 불러오지 못했어요.</p>`;
     cs.forEach(c => {
-      if (!c.age.valid) return;
-      const ck = S.buildSchedule(c.birth, g.DATA.checkups, FH.store.list('checkup', { childId: c.id }), today);
-      const vc = S.buildSchedule(c.birth, g.DATA.vaccines, FH.store.list('vaccine', { childId: c.id }), today);
-      [...ck.map(x => ({ ...x, kind: '검진' })), ...vc.map(x => ({ ...x, kind: '접종' }))].filter(x => x.status === 'now' || x.status === 'soon' || x.status === 'overdue')
-        .forEach(x => out.push({ child: c, ...x }));
+      if (!c.age || !c.age.valid) return;
+      const ck = R.checkupPlan(c, today, FH.store.list('checkup', { childId: c.id }))
+        .filter(p => p.status === 'now' || p.status === 'soon' || p.status === 'overdue')
+        .map(p => ({ child: c, kind: '검진', title: p.item.label, start: p.win.start, end: p.win.end, status: p.status }));
+      const vc = R.vaccinePlan(c, today, FH.store.list('vaccine', { childId: c.id }))
+        .filter(p => p.status === 'now' || p.status === 'soon' || p.status === 'overdue')
+        .map(p => ({ child: c, kind: '접종', title: `${p.vaccine.name} ${p.dose.label}`, start: p.win.start, end: p.win.end, status: p.status }));
+      out.push(...ck, ...vc);
     });
     if (!out.length) return `<p class="mu sm">지금 챙길 검진·접종 일정이 없어요.</p>`;
     const label = { now: ['지금 시기', ''], soon: ['곧 예정', 'w'], overdue: ['시기 지남', 'r'] };
     return out.slice(0, 6).map(x => `<div class="item"><div class="grow"><span class="tag" style="background:${x.child.color}22;color:${x.child.color}">${esc(x.child.name)}</span>
       <span class="tag ${label[x.status][1]}">${label[x.status][0]}</span> <b>${esc(x.kind)}: ${esc(x.title)}</b>
-      <div class="mu sm">권장: ${esc(FH.fmtDate(x.start))} ~ ${esc(FH.fmtDate(x.end))}</div></div>
+      <div class="mu sm">권장: ${esc(FH.fmtDate(x.start))}${x.end ? ` ~ ${esc(FH.fmtDate(x.end))}` : ' 이후'}</div></div>
       <button class="btn sm" data-act="today.goDev" data-sub="${x.kind === '검진' ? 'checkup' : 'vaccine'}" data-cid="${esc(x.child.id)}">보기</button></div>`).join('');
   }
 
@@ -2658,7 +2665,8 @@ window.FH_FIREBASE_REGION = "asia-northeast3";
     const items = [];
     cs.forEach(c => {
       FH.store.list('mealplan', { childId: c.id }).forEach(rec => {
-        const day = rec.data && rec.data.days && rec.data.days.find(d => d.date === today);
+        const days = (rec.data && rec.data.plan && rec.data.plan.days) || (rec.data && rec.data.days) || [];
+        const day = days.find(d => d.date === today);
         if (day) items.push({ child: c, day });
       });
     });
@@ -2677,7 +2685,7 @@ window.FH_FIREBASE_REGION = "asia-northeast3";
     const today = FH.today();
     const list = FH.store.list('routine');
     return `${list.map(r => {
-      const done = r.data.lastDone === today;
+      const done = (r.data.lastDone || r.data.doneOn) === today;
       return `<div class="item"><label class="check grow ${done ? 'done' : ''}"><input type="checkbox" ${done ? 'checked' : ''} ${can() ? '' : 'disabled'} data-change="today.routineToggle" data-id="${esc(r.id)}"><span class="t">${esc(r.data.title)}</span></label>${can() ? `<button class="btn sm" data-act="today.del" data-id="${esc(r.id)}">삭제</button>` : ''}</div>`;
     }).join('') || '<p class="mu sm">매일 챙길 일(예: 비타민D, 양치, 로션)을 추가해 두세요.</p>'}
       ${can() ? `<form class="row" style="margin-top:8px" data-submit="today.routineAdd"><input class="grow" name="title" placeholder="루틴 추가 (예: 비타민D)" maxlength="60" required><button class="btn">추가</button></form>` : ''}`;
@@ -2696,8 +2704,9 @@ window.FH_FIREBASE_REGION = "asia-northeast3";
       <div class="row end" style="margin-top:8px"><button class="btn pri">기록</button></div></form>` : ''}
       ${list.map(r => {
         const c = cmap[r.childId];
+        const tempVal = r.data.temp != null ? r.data.temp : r.data.tempC;
         return `<div class="item"><div class="grow">${c ? `<span class="tag" style="background:${c.color}22;color:${c.color}">${esc(c.name)}</span>` : ''}<b>${esc(FH.fmtDT(r.data.at))}</b>
-          ${r.data.temp ? `<span class="tag ${Number(r.data.temp) >= 38 ? 'r' : ''}">${esc(r.data.temp)}℃</span>` : ''}${r.data.drug ? `<span class="tag">${esc(r.data.drug)}</span>` : ''}
+          ${tempVal ? `<span class="tag ${Number(tempVal) >= 38 ? 'r' : ''}">${esc(tempVal)}℃</span>` : ''}${r.data.drug ? `<span class="tag">${esc(r.data.drug)}</span>` : ''}
           ${r.data.note ? `<div class="sm mu">${esc(r.data.note)}</div>` : ''}</div>${can() ? `<button class="btn sm" data-act="today.del" data-id="${esc(r.id)}">삭제</button>` : ''}</div>`;
       }).join('')}`;
   }
@@ -2768,12 +2777,12 @@ window.FH_FIREBASE_REGION = "asia-northeast3";
 
 ;
 /* js/views/dev.js */
-/* 발달 탭: 성장(2017 KDCA/WHO 공식 백분위·곡선·기준표) · 영유아 검진 · 예방접종 · 발달 관찰. */
+/* 발달 탭: 성장(2017 KDCA/WHO 공식 백분위·곡선·기준표) · 영유아 검진 · 예방접종 · 발달 관찰·식사·준비물. */
 (function (g) {
-  const FH = g.FH, D = g.FHDates, S = g.FHSchedule;
+  const FH = g.FH, D = g.FHDates, R = g.FHRec;
   const esc = FH.esc, can = () => FH.store.canEdit();
-  const ST_TAG = { done: ['완료', 'o'], now: ['지금 시기', ''], soon: ['곧 예정', 'w'], overdue: ['시기 지남', 'r'], future: ['예정', ''] };
-  const A_LABEL = { gross: '대근육', fine: '소근육', language: '언어', social: '사회성', cognitive: '인지', selfhelp: '자조' };
+  const ST_TAG = { done: ['완료', 'o'], now: ['지금 시기', ''], soon: ['곧 예정', 'w'], overdue: ['시기 지남', 'r'], upcoming: ['예정', ''] };
+  const DOM = { social: '사회·정서', language: '언어', cognitive: '인지', movement: '운동' };
   const METRIC_META = { height: { label: '키', unit: 'cm', col: '#2f6b52' }, weight: { label: '몸무게', unit: 'kg', col: '#c9792b' }, head: { label: '머리둘레', unit: 'cm', col: '#4a6fa5' } };
 
   const child = () => {
@@ -2945,45 +2954,97 @@ window.FH_FIREBASE_REGION = "asia-northeast3";
   function schedList(c, kind, items, src) {
     const done = items.filter(x => x.status === 'done').length;
     const pct = items.length ? Math.round(done / items.length * 100) : 0;
+    const meta = (g.DATA && g.DATA.scheduleMeta) || {};
     const cards = items.map(x => {
       const [lb, cl] = ST_TAG[x.status] || ['', ''];
       return `<div class="item"><div class="grow"><b>${esc(x.title)}</b> <span class="tag ${cl}">${lb}</span>
-        <div class="mu sm">권장 시기: ${esc(FH.fmtDate(x.start))} ~ ${esc(FH.fmtDate(x.end))}${x.doneDate ? ` · 완료 ${esc(FH.fmtDate(x.doneDate))}` : ''}</div>
-        ${x.note ? `<div class="sm">${esc(x.note)}</div>` : ''}${x.record && x.record.data && x.record.data.note ? `<div class="sm mu">메모: ${esc(x.record.data.note)}</div>` : ''}</div>
+        <div class="mu sm">권장 시기: ${esc(FH.fmtDate(x.start))}${x.end ? ` ~ ${esc(FH.fmtDate(x.end))}` : ' 이후'}${x.doneDate ? ` · 완료 ${esc(FH.fmtDate(x.doneDate))}` : ''}</div>
+        ${x.note ? `<div class="sm">${esc(x.note)}</div>` : ''}${x.recNote ? `<div class="sm mu">메모: ${esc(x.recNote)}</div>` : ''}</div>
         ${can() ? `<button class="btn sm ${x.status === 'done' ? '' : 'pri'}" data-act="dev.mark" data-kind="${kind}" data-cid="${esc(c.id)}" data-iid="${esc(x.id)}" data-title="${esc(x.title)}">${x.status === 'done' ? '수정' : '완료 기록'}</button>` : ''}</div>`;
     }).join('');
     return `<div class="card"><div class="row sp"><b>완료 ${done}/${items.length}</b><span class="mu sm">${pct}%</span></div><div class="prog"><i style="width:${pct}%"></i></div>
-      <p class="note">${esc(g.DATA.scheduleMeta.note)}</p></div>
+      <p class="note">${esc(meta.disclaimer || '참고 일정이며 실제 접종·검진 시기는 의료기관 안내를 따르세요.')}</p></div>
       <div class="card">${cards || '<p class="mu">생년월일을 입력하면 일정이 계산돼요.</p>'}</div>${FH.sources(src)}`;
   }
 
   function checkups(c) {
     const recs = FH.store.list('checkup', { childId: c.id });
-    const items = S.buildSchedule(c.birth, g.DATA.checkups, recs, FH.today());
-    return schedList(c, 'checkup', items, [g.DATA.scheduleMeta.sources[1]]);
+    const plan = R ? R.checkupPlan(c, FH.today(), recs) : [];
+    const items = plan.map(p => ({
+      id: p.item.id,
+      title: p.item.label,
+      start: p.win.start,
+      end: p.win.end,
+      status: p.status,
+      doneDate: p.record && p.record.data && (p.record.data.date || p.record.data.doneDate),
+      note: [p.item.items && p.item.items.length ? p.item.items.join(' · ') : '', p.item.note || ''].filter(Boolean).join(' — '),
+      recNote: p.record && p.record.data && p.record.data.note
+    }));
+    const srcs = (g.DATA && g.DATA.scheduleMeta && g.DATA.scheduleMeta.sources) || [];
+    return schedList(c, 'checkup', items, srcs.slice(2));
   }
+
   function vaccines(c) {
     const recs = FH.store.list('vaccine', { childId: c.id });
-    const items = S.buildSchedule(c.birth, g.DATA.vaccines, recs, FH.today());
-    return schedList(c, 'vaccine', items, [g.DATA.scheduleMeta.sources[0]]);
+    const plan = R ? R.vaccinePlan(c, FH.today(), recs) : [];
+    const items = plan.map(p => ({
+      id: p.key,
+      title: `${p.vaccine.name} ${p.dose.label}`,
+      start: p.win.start,
+      end: p.win.end,
+      status: p.status,
+      doneDate: p.record && p.record.data && (p.record.data.date || p.record.data.doneDate),
+      note: [p.dose.recommendedText || '', p.dose.note || ''].filter(Boolean).join(' · '),
+      recNote: p.record && p.record.data && p.record.data.note
+    }));
+    const srcs = (g.DATA && g.DATA.scheduleMeta && g.DATA.scheduleMeta.sources) || [];
+    return schedList(c, 'vaccine', items, srcs.slice(0, 2));
   }
 
   function stages(c) {
-    const m = c.ageMonths;
-    const all = g.DATA.stages || [];
-    const cur = m != null ? all.find(s => m >= s.minMonths && m <= s.maxMonths) : null;
-    const picked = FH.ui.q.stage || (cur && cur.id) || (all[0] && all[0].id);
-    const st = all.find(s => s.id === picked) || all[0];
-    const doneSet = new Set(FH.store.list('milestone', { childId: c.id }).filter(r => r.data && r.data.checked).map(r => r.data.itemId));
-    const chips = `<div class="chips">${all.map(s => `<button class="chip sm ${s.id === st.id ? 'on' : ''}" data-act="dev.stage" data-id="${esc(s.id)}">${esc(s.label)}${cur && cur.id === s.id ? ' · 현재' : ''}</button>`).join('')}</div>`;
-    const ms = (st.milestones || []).map(x => `<label class="check ${doneSet.has(x.id) ? 'done' : ''}"><input type="checkbox" ${doneSet.has(x.id) ? 'checked' : ''} ${can() ? '' : 'disabled'} data-change="dev.ms" data-cid="${esc(c.id)}" data-iid="${esc(x.id)}"><span class="t"><span class="tag">${esc(A_LABEL[x.area] || x.area)}</span>${esc(x.text)}</span></label>`).join('');
-    return `${chips}<div class="card"><h3>${esc(st.label)} · ${esc(st.title)}</h3><p>${esc(st.summary)}</p>
-      <p class="note">${esc(g.DATA.stageMeta.note)}</p>
-      <h4>발달 관찰 체크</h4>${ms}
-      <h4>이 시기 수면·식사 참고</h4><p class="sm">${esc(st.sleepNote)}<br>${esc(st.eatNote)}</p>
-      <h4>부모가 도와주는 법</h4>${FH.list(st.helpTips)}
-      <div class="card warn"><h4>이런 경우 소아청소년과와 상담해 보세요</h4>${FH.list(st.consultSigns)}</div>
-      ${FH.sources(g.DATA.stageMeta.sources)}</div>`;
+    const all = (g.DATA && g.DATA.milestones) || [];
+    const m = c.ageMonths != null ? c.ageMonths : 0;
+    const curMs = (R && R.milestoneFor(m)) || all[0];
+    const pickedMonth = FH.ui.q.stageMonth != null ? Number(FH.ui.q.stageMonth) : (curMs ? curMs.month : (all[0] && all[0].month));
+    const st = all.find(x => x.month === pickedMonth) || curMs || all[0];
+    if (!st) return `<div class="card"><p class="mu">발달 이정표 데이터가 없어요.</p></div>`;
+
+    const msId = `ms_${c.id}_${st.month}`;
+    const rec = FH.store.get(msId);
+    const d = (rec && !rec.deleted && rec.data) || {};
+    const ck = d.checked || {}, fl = d.flags || {};
+    let total = 0, got = 0;
+    const doms = Object.keys(DOM).map(k => {
+      const arr = (st.domains && st.domains[k]) || [];
+      return `<h4>${DOM[k]}</h4>${arr.map((t, i) => {
+        total++; const key = k + i; if (ck[key]) got++;
+        return `<label class="check ${ck[key] ? 'done' : ''}"><input type="checkbox" ${ck[key] ? 'checked' : ''} ${can() ? '' : 'disabled'} data-change="dev.ms" data-kind="ck" data-cid="${esc(c.id)}" data-month="${st.month}" data-key="${key}"><span class="t">${esc(t)}</span></label>`;
+      }).join('')}`;
+    }).join('');
+
+    const flagged = (st.askDoctor || []).filter((_, i) => fl['a' + i]);
+    const ask = (st.askDoctor || []).map((t, i) => `<label class="check ${fl['a' + i] ? 'done' : ''}"><input type="checkbox" ${fl['a' + i] ? 'checked' : ''} ${can() ? '' : 'disabled'} data-change="dev.ms" data-kind="ask" data-cid="${esc(c.id)}" data-month="${st.month}" data-key="a${i}"><span class="t">${esc(t)}</span></label>`).join('');
+    const chips = `<div class="chips">${all.map(x => `<button class="chip sm ${x.month === st.month ? 'on' : ''}" data-act="dev.stage" data-m="${x.month}">${x.month}개월${curMs && curMs.month === x.month ? ' · 현재' : ''}</button>`).join('')}</div>`;
+
+    const fg = R ? R.feedingFor(m) : null;
+    const prep = R ? R.prepFor(m) : null;
+    const meta = (g.DATA && g.DATA.stageMeta) || {};
+
+    return `${chips}
+      <div class="card">
+        <div class="row sp"><h3>${st.month}개월 발달 체크포인트</h3><span class="tag">${got}/${total}</span></div>
+        <p class="note">${esc(meta.disclaimer || '진단이 아닌 부모용 참고 자료예요. 아이마다 발달 속도가 달라요.')}</p>
+        ${doms}
+        <div class="card ${flagged.length ? 'alert' : 'warn'}" style="margin-top:12px">
+          <h4>상담이 필요할 수 있는 신호</h4>
+          <p class="sm mu">해당되는 항목이 있으면 체크해 두었다가 소아청소년과와 상담해 보세요.</p>
+          ${ask}
+          ${flagged.length ? `<p class="sm" style="margin-top:6px"><b>체크한 신호가 ${flagged.length}개 있어요.</b> 다음 영유아 검진을 기다리지 말고 소아청소년과·발달 전문가와 상담해 보세요.</p>` : ''}
+        </div>
+        ${FH.sources(st.sources || meta.sources)}
+      </div>
+      ${fg ? `<div class="card"><h3>🍚 현재 월령 식사 가이드 · ${esc(fg.title)}</h3><p class="sm">${esc(fg.text)}</p>${fg.caution ? `<p class="note">${esc(fg.caution)}</p>` : ''}</div>` : ''}
+      ${prep ? `<div class="card"><h3>🎒 ${esc(prep.title)}</h3><ul class="ul">${(prep.items || []).map(it => `<li><b>${esc(it.name)}</b> — ${esc(it.why)}</li>`).join('')}</ul></div>` : ''}`;
   }
 
   FH.views.dev = {
@@ -3001,7 +3062,7 @@ window.FH_FIREBASE_REGION = "asia-northeast3";
   };
 
   const A = FH.actions;
-  A['dev.stage'] = el => { FH.ui.q.stage = el.dataset.id; FH.render(true); };
+  A['dev.stage'] = el => { FH.ui.q.stageMonth = Number(el.dataset.m); FH.render(true); };
   A['growth.sex'] = el => { gState().sexFallback = el.dataset.v; FH.render(true); };
   A['growth.metric'] = el => { gState().metric = el.dataset.k; FH.render(true); };
   A['growth.calc'] = el => {
@@ -3036,22 +3097,30 @@ window.FH_FIREBASE_REGION = "asia-northeast3";
     const { kind, cid, iid, title } = el.dataset;
     const rid = `${kind}_${cid}_${iid}`; const prev = FH.store.get(rid); const d = (prev && !prev.deleted && prev.data) || {};
     FH.modal(`<h3>${esc(title)}</h3><form data-submit="dev.msave"><input type="hidden" name="kind" value="${kind}"><input type="hidden" name="cid" value="${esc(cid)}"><input type="hidden" name="iid" value="${esc(iid)}">
-      <label>완료일</label><input type="date" name="doneDate" value="${esc(d.doneDate || FH.today())}" required>
+      <label>완료일</label><input type="date" name="doneDate" value="${esc(d.date || d.doneDate || FH.today())}" required>
       <label>병원·메모 (선택)</label><input name="note" value="${esc(d.note || '')}" maxlength="120">
       <div class="row sp" style="margin-top:12px">${prev && !prev.deleted ? `<button type="button" class="btn danger" data-act="dev.unmark" data-id="${esc(rid)}">완료 취소</button>` : '<span></span>'}
       <span class="row"><button type="button" class="btn" data-act="modal.close">닫기</button><button class="btn pri">저장</button></span></div></form>`);
   };
   A['dev.msave'] = f => {
     const v = FH.form(f);
-    FH.store.put(v.kind, { itemId: v.iid, doneDate: v.doneDate, note: (v.note || '').trim() }, { id: `${v.kind}_${v.cid}_${v.iid}`, childId: v.cid });
+    const data = v.kind === 'checkup'
+      ? { checkupId: v.iid, date: v.doneDate, note: (v.note || '').trim() }
+      : { doseKey: v.iid, date: v.doneDate, note: (v.note || '').trim() };
+    FH.store.put(v.kind, data, { id: `${v.kind}_${v.cid}_${v.iid}`, childId: v.cid });
     FH.closeModal(); FH.toast('기록했어요.'); FH.render(true);
   };
   A['dev.unmark'] = async el => {
     if (await FH.confirm('완료 기록을 취소할까요? (휴지통에 보관돼요)', '취소')) { FH.store.remove(el.dataset.id); FH.closeModal(); FH.render(true); }
   };
   A['dev.ms'] = el => {
-    const { cid, iid } = el.dataset;
-    FH.store.put('milestone', { itemId: iid, checked: el.checked, checkedAt: el.checked ? FH.today() : '' }, { id: `ms_${cid}_${iid}`, childId: cid });
+    const { cid, month, kind, key } = el.dataset;
+    const id = `ms_${cid}_${month}`;
+    const prev = FH.store.get(id);
+    const d = (prev && !prev.deleted && prev.data) ? Object.assign({}, prev.data) : {};
+    const ck = Object.assign({}, d.checked || {}), fl = Object.assign({}, d.flags || {});
+    if (kind === 'ask') fl[key] = el.checked; else ck[key] = el.checked;
+    FH.store.put('milestone', { month: Number(month), checked: ck, flags: fl }, { id, childId: cid });
     FH.render(true);
   };
   A['dev.del'] = async el => {
