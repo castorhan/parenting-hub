@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#2f6b52">
-  <title>우리 가족 육아 핸드북 V3.1</title>
+  <title>우리 가족 육아 핸드북</title>
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./icon-192.png">
   <link rel="apple-touch-icon" href="./icon-192.png">
@@ -2864,7 +2864,7 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
 (function (g) {
   const D = g.FHDates;
   const FH = g.FH = {
-    VERSION: '3.2.1',
+    VERSION: '3.2.3',
     views: {}, actions: {},
     ui: { tab: 'today', sub: {}, child: 'all', q: {}, open: {} },
     mods: [], _seq: 0, _armed: false, _closingByPop: false
@@ -2908,6 +2908,7 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
   }
   function armRootGuard() {
     if (FH._armed) return;
+    if (navigator.userActivation && !navigator.userActivation.isActive && !navigator.userActivation.hasBeenActive) return;
     FH._armed = true;
     try {
       if (g.history && typeof g.history.pushState === 'function') {
@@ -3049,6 +3050,14 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
   FH.isFav = (kind, id) => { const r = FH.store.get(`fav_${kind}_${id}`); return !!(r && !r.deleted); };
   FH.toggleFav = (kind, id) => { const rid = `fav_${kind}_${id}`; if (FH.isFav(kind, id)) FH.store.remove(rid); else FH.store.put('favorite', { kind, itemId: id }, { id: rid }); };
   FH.favBtn = (kind, id) => `<button class="star ${FH.isFav(kind, id) ? 'on' : ''}" data-act="fav.toggle" data-kind="${kind}" data-id="${FH.esc(id)}" aria-label="즐겨찾기" aria-pressed="${FH.isFav(kind, id)}">${FH.isFav(kind, id) ? '★' : '☆'}</button>`;
+  FH.actions['app.forceUpdate'] = async () => {
+    FH.toast('캐시를 비우고 최신 버전을 불러옵니다...', 3000);
+    try {
+      if ('caches' in g) { const ks = await caches.keys(); await Promise.all(ks.map(k => caches.delete(k))); }
+      if ('serviceWorker' in navigator) { const rs = await navigator.serviceWorker.getRegistrations(); await Promise.all(rs.map(r => r.unregister())); }
+    } catch (e) {}
+    location.replace(location.pathname + '?v=' + Date.now());
+  };
   FH.actions['fav.toggle'] = FH.guard(el => { FH.toggleFav(el.dataset.kind, el.dataset.id); FH.render(true); });
 
   /* ---- 렌더 ---- */
@@ -3072,7 +3081,6 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
       }
     } catch (e) {}
     // 2. 첫 사용자 터치/클릭 시점에 루트 버퍼(#home)를 실제 사용자 제스처 안에서 등록!
-    document.addEventListener('pointerdown', armRootGuard, { capture: true, passive: true });
     document.addEventListener('click', armRootGuard, { capture: true });
     if (typeof g.addEventListener === 'function') {
       g.addEventListener('popstate', FH.onPopState);
@@ -3494,6 +3502,21 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
     const std = gStd(); if (!std) return null;
     return std.normSex(c && c.sex) || gState().sexFallback;
   };
+  function parseFlexDate(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    const digits = s.replace(/[^0-9]/g, '');
+    if (digits.length === 8) {
+      const iso = `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6, 8)}`;
+      if (D.parse(iso)) return iso;
+    }
+    if (digits.length === 6) {
+      const iso = `20${digits.slice(0, 2)}-${digits.slice(2, 4)}-${digits.slice(4, 6)}`;
+      if (D.parse(iso)) return iso;
+    }
+    if (D.parse(s)) return s;
+    throw new Error('날짜 형식을 확인해 주세요 (예: 20240615 또는 2024-06-15, 비워도 됨).');
+  }
   const monthsAt = (birth, dateStr) => {
     if (!birth || !dateStr) return null;
     const a = D.age(birth, dateStr);
@@ -3652,16 +3675,24 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
 
   function schedList(c, kind, items, src) {
     const done = items.filter(x => x.status === 'done').length;
+    const overdue = items.filter(x => x.status === 'overdue');
     const pct = items.length ? Math.round(done / items.length * 100) : 0;
     const meta = (g.DATA && g.DATA.scheduleMeta) || {};
     const cards = items.map(x => {
       const [lb, cl] = ST_TAG[x.status] || ['', ''];
+      const doneTxt = x.status === 'done' ? (x.doneDate ? ` · 완료 ${esc(FH.fmtDate(x.doneDate))}` : ' · 완료(날짜 미입력)') : '';
       return `<div class="item"><div class="grow"><b>${esc(x.title)}</b> <span class="tag ${cl}">${lb}</span>
-        <div class="mu sm">권장 시기: ${esc(FH.fmtDate(x.start))}${x.end ? ` ~ ${esc(FH.fmtDate(x.end))}` : ' 이후'}${x.doneDate ? ` · 완료 ${esc(FH.fmtDate(x.doneDate))}` : ''}</div>
+        <div class="mu sm">권장 시기: ${esc(FH.fmtDate(x.start))}${x.end ? ` ~ ${esc(FH.fmtDate(x.end))}` : ' 이후'}${doneTxt}</div>
         ${x.note ? `<div class="sm">${esc(x.note)}</div>` : ''}${x.recNote ? `<div class="sm mu">메모: ${esc(x.recNote)}</div>` : ''}</div>
-        ${can() ? `<button class="btn sm ${x.status === 'done' ? '' : 'pri'}" data-act="dev.mark" data-kind="${kind}" data-cid="${esc(c.id)}" data-iid="${esc(x.id)}" data-title="${esc(x.title)}">${x.status === 'done' ? '수정' : '완료 기록'}</button>` : ''}</div>`;
+        ${can() ? (x.status === 'done'
+          ? `<button class="btn sm" data-act="dev.mark" data-kind="${kind}" data-cid="${esc(c.id)}" data-iid="${esc(x.id)}" data-title="${esc(x.title)}">수정</button>`
+          : `<div class="row" style="gap:4px;flex-shrink:0"><button class="btn sm pri" data-act="dev.quickDone" data-kind="${kind}" data-cid="${esc(c.id)}" data-iid="${esc(x.id)}" title="날짜 없이 바로 완료">✓ 완료</button><button class="btn sm" data-act="dev.mark" data-kind="${kind}" data-cid="${esc(c.id)}" data-iid="${esc(x.id)}" data-title="${esc(x.title)}">날짜</button></div>`) : ''}</div>`;
     }).join('');
+    const bulkBtn = can() && overdue.length >= 2
+      ? `<div class="row sp" style="margin-top:8px"><span class="mu sm">권장 시기가 지난 항목이 ${overdue.length}건 있어요.</span><button class="btn sm" data-act="dev.bulkOverdue" data-kind="${kind}" data-cid="${esc(c.id)}">지난 ${overdue.length}건 일괄 완료</button></div>`
+      : '';
     return `<div class="card"><div class="row sp"><b>완료 ${done}/${items.length}</b><span class="mu sm">${pct}%</span></div><div class="prog"><i style="width:${pct}%"></i></div>
+      ${bulkBtn}
       <p class="note">${esc(meta.disclaimer || '참고 일정이며 실제 접종·검진 시기는 의료기관 안내를 따르세요.')}</p></div>
       <div class="card">${cards || '<p class="mu">생년월일을 입력하면 일정이 계산돼요.</p>'}</div>${FH.sources(src)}`;
   }
@@ -3792,22 +3823,56 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
     FH.store.put('growth', { date: v.date, height: v.height ? Number(v.height) : null, weight: v.weight ? Number(v.weight) : null, head: v.head ? Number(v.head) : null, note: (v.note || '').trim() }, { childId: v.cid });
     FH.closeModal(); FH.toast('저장했어요.'); FH.render(true);
   };
+  A['dev.quickDone'] = el => {
+    const { kind, cid, iid } = el.dataset;
+    const data = kind === 'checkup' ? { checkupId: iid, date: '', note: '' } : { doseKey: iid, date: '', note: '' };
+    FH.store.put(kind, data, { id: `${kind}_${cid}_${iid}`, childId: cid });
+    FH.toast('완료로 표시했어요.'); FH.render(true);
+  };
+  A['dev.bulkOverdue'] = async el => {
+    const { kind, cid } = el.dataset;
+    const c = FH.child(cid); if (!c || !R) return;
+    const recs = FH.store.list(kind, { childId: cid });
+    const plan = kind === 'checkup' ? R.checkupPlan(c, FH.today(), recs) : R.vaccinePlan(c, FH.today(), recs);
+    const over = plan.filter(p => p.status === 'overdue');
+    if (!over.length) return;
+    if (!(await FH.confirm(`시기 지난 ${over.length}건을 날짜 미입력 상태로 한 번에 완료 처리할까요? (나중에 개별 수정·취소할 수 있어요)`, '일괄 완료'))) return;
+    over.forEach(p => {
+      const iid = kind === 'checkup' ? p.item.id : p.key;
+      const data = kind === 'checkup' ? { checkupId: iid, date: '', note: '' } : { doseKey: iid, date: '', note: '' };
+      FH.store.put(kind, data, { id: `${kind}_${cid}_${iid}`, childId: cid });
+    });
+    FH.toast(`${over.length}건을 일괄 완료했어요.`); FH.render(true);
+  };
   A['dev.mark'] = el => {
     const { kind, cid, iid, title } = el.dataset;
     const rid = `${kind}_${cid}_${iid}`; const prev = FH.store.get(rid); const d = (prev && !prev.deleted && prev.data) || {};
+    const curDate = d.date || d.doneDate || '';
     FH.modal(`<h3>${esc(title)}</h3><form data-submit="dev.msave"><input type="hidden" name="kind" value="${kind}"><input type="hidden" name="cid" value="${esc(cid)}"><input type="hidden" name="iid" value="${esc(iid)}">
-      <label>완료일</label><input type="date" name="doneDate" value="${esc(d.date || d.doneDate || FH.today())}" required>
-      <label>병원·메모 (선택)</label><input name="note" value="${esc(d.note || '')}" maxlength="120">
+      <label>완료일 (선택 · 비워도 완료 저장됨)</label>
+      <div class="row" style="gap:6px">
+        <input id="dev-done-txt" class="grow" name="doneDate" inputmode="numeric" placeholder="예: 20240615 또는 240615" value="${esc(curDate)}">
+        <input type="date" aria-label="달력에서 선택" style="width:46px;padding:6px;flex:0 0 46px" value="${esc(curDate)}" data-change="dev.datePick">
+      </div>
+      <div class="row" style="gap:6px;margin-top:6px">
+        <button type="button" class="btn sm" data-act="dev.dateToday">오늘 날짜</button>
+        <button type="button" class="btn sm ghost" data-act="dev.dateClear">날짜 비우기</button>
+      </div>
+      <label style="margin-top:10px">병원·메모 (선택)</label><input name="note" value="${esc(d.note || '')}" maxlength="120">
       <div class="row sp" style="margin-top:12px">${prev && !prev.deleted ? `<button type="button" class="btn danger" data-act="dev.unmark" data-id="${esc(rid)}">완료 취소</button>` : '<span></span>'}
       <span class="row"><button type="button" class="btn" data-act="modal.close">닫기</button><button class="btn pri">저장</button></span></div></form>`);
   };
+  A['dev.datePick'] = el => { const inp = FH.$('#dev-done-txt'); if (inp) inp.value = el.value; };
+  A['dev.dateToday'] = () => { const inp = FH.$('#dev-done-txt'); if (inp) inp.value = FH.today(); };
+  A['dev.dateClear'] = () => { const inp = FH.$('#dev-done-txt'); if (inp) inp.value = ''; };
   A['dev.msave'] = f => {
     const v = FH.form(f);
+    const parsed = parseFlexDate(v.doneDate);
     const data = v.kind === 'checkup'
-      ? { checkupId: v.iid, date: v.doneDate, note: (v.note || '').trim() }
-      : { doseKey: v.iid, date: v.doneDate, note: (v.note || '').trim() };
+      ? { checkupId: v.iid, date: parsed, note: (v.note || '').trim() }
+      : { doseKey: v.iid, date: parsed, note: (v.note || '').trim() };
     FH.store.put(v.kind, data, { id: `${v.kind}_${v.cid}_${v.iid}`, childId: v.cid });
-    FH.closeModal(); FH.toast('기록했어요.'); FH.render(true);
+    FH.closeModal(); FH.toast(parsed ? '기록했어요.' : '날짜 없이 완료로 기록했어요.'); FH.render(true);
   };
   A['dev.unmark'] = async el => {
     if (await FH.confirm('완료 기록을 취소할까요? (휴지통에 보관돼요)', '취소')) { FH.store.remove(el.dataset.id); FH.closeModal(); FH.render(true); }
@@ -4434,7 +4499,7 @@ ${snap ? `<h3>아이 후보</h3><p class="note">이름과 생년월일로 읽을
     return `${head('가족·동기화')}<div class="card"><p>가족과 기록을 함께 보고 여러 기기에서 이어 쓰려면 가족·동기화를 열어 주세요.</p><button class="btn pri" data-act="family.open" ${ok ? '' : 'disabled'}>가족·동기화 열기</button>${ok ? '' : '<p class="note">이 기능은 아직 준비되지 않았어요.</p>'}</div>`;
   }
   function secAbout() {
-    return `${head('정보·출처·초기화')}<div class="card"><h3>우리 가족 육아 핸드북 V3.1 통합판</h3><p class="sm">월령별 발달·검진·접종 일정, 이유식·식단 참고 정보와 기록 보관을 돕는 앱이에요.</p>${FH.safetyBanner()}<p class="note">면책: 이 앱의 모든 정보는 일반 참고용이며 의사·약사 등 전문가의 진단, 치료, 처방을 대신하지 않아요. 약의 용량·복용은 반드시 처방한 의료진·약사의 안내를 따르세요. 접종·검진 일정과 출처는 전문가 검수 전이니 기관 공지를 함께 확인해 주세요.</p>${FH.sources(SOURCES)}</div>
+    return `${head('정보·출처·초기화')}<div class="card"><h3>우리 가족 육아 핸드북 v${esc(FH.VERSION || '3.2.2')}</h3><p class="sm mu">백과 ${(g.DATA.ency||[]).length}편 · 레시피 ${(g.DATA.recipes||[]).length}개 · 놀이 ${(g.DATA.play||[]).length}개</p><div class="row" style="margin:8px 0"><button class="btn sm" data-act="app.forceUpdate">🔄 최신 버전 강제 새로고침</button></div><p class="sm">월령별 발달·검진·접종 일정, 이유식·식단 참고 정보와 기록 보관을 돕는 앱이에요.</p>${FH.safetyBanner()}<p class="note">면책: 이 앱의 모든 정보는 일반 참고용이며 의사·약사 등 전문가의 진단, 치료, 처방을 대신하지 않아요. 약의 용량·복용은 반드시 처방한 의료진·약사의 안내를 따르세요. 접종·검진 일정과 출처는 전문가 검수 전이니 기관 공지를 함께 확인해 주세요.</p>${FH.sources(SOURCES)}</div>
 ${can() ? `<div class="card alert"><h3>앱 초기화</h3><p class="sm">이 기기의 아이·기록·이력·휴지통·사진을 모두 지워요. 먼저 백업 파일을 내려받아 두세요.</p><button class="btn danger" data-act="reset.start">앱 초기화…</button></div>` : ''}`;
   }
 
@@ -4825,7 +4890,7 @@ ${can() ? `<div class="card alert"><h3>앱 초기화</h3><p class="sm">이 기�
           const nw = reg.installing; if (!nw) return;
           nw.addEventListener('statechange', () => {
             if (nw.state === 'installed' && navigator.serviceWorker.controller) {
-              FH.toast('새 버전(v3.2.1)을 적용하고 있어요...', 2500);
+              FH.toast('새 버전(v3.2.3)을 적용하고 있어요...', 2500);
             }
           });
         });
