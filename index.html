@@ -2863,7 +2863,12 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
    모든 사용자 입력은 FH.esc() 로 이스케이프해서 HTML 에 넣는다. innerHTML 에 날 문자열 금지. */
 (function (g) {
   const D = g.FHDates;
-  const FH = g.FH = { views: {}, actions: {}, ui: { tab: 'today', sub: {}, child: 'all', q: {}, open: {} }, mods: [], _navStack: [], _lastBackAt: 0 };
+  const FH = g.FH = {
+    VERSION: '3.2.1',
+    views: {}, actions: {},
+    ui: { tab: 'today', sub: {}, child: 'all', q: {}, open: {} },
+    mods: [], _seq: 0, _armed: false, _closingByPop: false
+  };
   FH.esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   FH.today = () => (FH._today || D.todayStr());
   FH.$ = (sel, root) => (root || document).querySelector(sel);
@@ -2880,7 +2885,10 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
     if (meta) meta.setAttribute('content', dark ? '#121815' : '#2f6b52');
   };
 
-  /* ---- 뒤로가기 내비게이션 스택 (PWA 한 번에 종료 방지) ---- */
+  /* ---- 안드로이드/크롬 PWA 진짜 History API 내비게이션 (사용자 제스처 기반) ----
+     Chromium은 사용자 제스처(터치/클릭) 없이 boot 시점에 넣은 pushState를 뒤로가기 시 건너뜀.
+     따라서 (1) 첫 터치/클릭 순간 루트 버퍼(#home)를 1회 등록하고,
+     (2) 탭/서브탭/상세/모달 전환마다 클릭 핸들러 안에서 실제 history.pushState(..., '#...')를 쌓는다. */
   function snapState() {
     return {
       tab: FH.ui.tab,
@@ -2889,61 +2897,61 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
       playId: FH.ui.q.play ? FH.ui.q.play.id || null : null
     };
   }
-  function sameState(a, b) {
-    return a && b && a.tab === b.tab && (a.sub[a.tab] || '') === (b.sub[b.tab] || '') && a.encyId === b.encyId && a.playId === b.playId;
+  function applySnap(s) {
+    if (!s) return;
+    FH.ui.tab = s.tab || 'today';
+    FH.ui.sub = Object.assign({}, s.sub || {});
+    if (s.encyId) { FH.ui.q.ency = FH.ui.q.ency || { q: '', cat: 'all', fav: false, urg: false, worked: false, n: 60 }; FH.ui.q.ency.id = s.encyId; }
+    else if (FH.ui.q.ency) FH.ui.q.ency.id = null;
+    if (s.playId) { FH.ui.q.play = FH.ui.q.play || { area: 'all', age: 'all', fav: false, n: 40 }; FH.ui.q.play.id = s.playId; }
+    else if (FH.ui.q.play) FH.ui.q.play.id = null;
   }
-  FH.pushNav = function () {
-    const cur = snapState();
-    const top = FH._navStack[FH._navStack.length - 1];
-    if (!sameState(cur, top)) {
-      FH._navStack.push(cur);
-      if (FH._navStack.length > 30) FH._navStack.shift();
-    }
-  };
-  function pushGuard() {
+  function armRootGuard() {
+    if (FH._armed) return;
+    FH._armed = true;
     try {
-      if (g.history && typeof g.history.pushState === 'function') g.history.pushState({ fhGuard: 'active' }, '');
+      if (g.history && typeof g.history.pushState === 'function') {
+        g.history.pushState({ fhRootGuard: true, fhSeq: ++FH._seq, snap: snapState() }, '', '#home');
+      }
     } catch (e) {}
   }
-  FH.handleBack = function () {
+  FH.pushRoute = function (hashTag, extra) {
+    armRootGuard();
+    try {
+      if (g.history && typeof g.history.pushState === 'function') {
+        const tag = hashTag || ('v' + (++FH._seq));
+        const st = Object.assign({ fhSeq: ++FH._seq, snap: snapState() }, extra || {});
+        g.history.pushState(st, '', '#' + tag);
+      }
+    } catch (e) {}
+  };
+  FH.onPopState = function (ev) {
+    const st = ev && ev.state;
     const m = document.getElementById('modal');
+    // 1. 모달이 열려 있었으면 모달만 닫기
     if (m && m.classList.contains('open')) {
-      FH.actions['modal.close']();
-      pushGuard();
-      return true;
+      FH._closingByPop = true;
+      if (FH._cf) FH._cf(false); else FH.closeModal();
+      FH._closingByPop = false;
+      return 'modal-closed';
     }
-    if (FH._navStack.length) {
-      const prev = FH._navStack.pop();
-      FH.ui.tab = prev.tab || 'today';
-      FH.ui.sub = Object.assign({}, prev.sub || {});
-      if (FH.ui.q.ency) FH.ui.q.ency.id = prev.encyId || null;
-      if (FH.ui.q.play) FH.ui.q.play.id = prev.playId || null;
+    // 2. 루트 바닥(fhSeq === 0 또는 state 없음)에 도달 → 한 번 더 누르면 종료 안내
+    if (!st || st.fhBase) {
+      FH._armed = false; // 다음에 화면을 한 번이라도 터치하면 다시 루트 가드 자동 재장전
+      applySnap({ tab: 'today', sub: {}, encyId: null, playId: null });
       FH.render();
       window.scrollTo(0, 0);
-      pushGuard();
-      return true;
+      FH.toast('뒤로가기를 한 번 더 누르면 앱이 종료됩니다.', 2500);
+      return 'root-warn';
     }
-    if (FH.ui.q.ency && FH.ui.q.ency.id) {
-      FH.ui.q.ency.id = null; FH.render(); pushGuard(); return true;
+    // 3. 이전 화면 스냅샷 복원
+    if (st.snap) {
+      applySnap(st.snap);
+      FH.render();
+      window.scrollTo(0, 0);
+      return 'restored';
     }
-    if (FH.ui.q.play && FH.ui.q.play.id) {
-      FH.ui.q.play.id = null; FH.render(); pushGuard(); return true;
-    }
-    if (FH.ui.tab === 'more' && FH.ui.sub.more) {
-      FH.ui.sub.more = ''; FH.render(); window.scrollTo(0, 0); pushGuard(); return true;
-    }
-    if (FH.ui.tab !== 'today') {
-      FH.ui.tab = 'today'; FH.render(); window.scrollTo(0, 0); pushGuard(); return true;
-    }
-    const now = Date.now();
-    if (now - FH._lastBackAt < 2200) {
-      FH._lastBackAt = 0;
-      return false; // 2.2초 내 한 번 더 누르면 앱 종료 허용
-    }
-    FH._lastBackAt = now;
-    FH.toast('뒤로가기를 한 번 더 누르면 앱이 종료됩니다.', 2200);
-    pushGuard();
-    return true;
+    return 'noop';
   };
 
   /* ---- 아이 ---- */
@@ -2964,8 +2972,24 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
 
   /* ---- 알림/모달/확인 ---- */
   FH.toast = function (msg, ms) { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(FH._tt); FH._tt = setTimeout(() => t.classList.remove('show'), ms || 2600); };
-  FH.modal = function (html, bind) { const m = document.getElementById('modal'); m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><button class="x" data-act="modal.close" aria-label="닫기">✕</button>${html}</div>`; m.classList.add('open'); document.body.classList.add('noscroll'); if (bind) bind(m.firstElementChild); const f = m.querySelector('input,select,textarea,button.pri'); if (f) f.focus(); };
-  FH.closeModal = function () { const m = document.getElementById('modal'); m.classList.remove('open'); m.innerHTML = ''; document.body.classList.remove('noscroll'); };
+  FH.modal = function (html, bind) {
+    const m = document.getElementById('modal');
+    const wasOpen = m.classList.contains('open');
+    m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><button class="x" data-act="modal.close" aria-label="닫기">✕</button>${html}</div>`;
+    m.classList.add('open'); document.body.classList.add('noscroll');
+    if (!wasOpen) FH.pushRoute('modal', { fhModal: true });
+    if (bind) bind(m.firstElementChild);
+    const f = m.querySelector('input,select,textarea,button.pri'); if (f) f.focus();
+  };
+  FH.closeModal = function () {
+    const m = document.getElementById('modal');
+    const wasOpen = m.classList.contains('open');
+    m.classList.remove('open'); m.innerHTML = ''; document.body.classList.remove('noscroll');
+    // X 버튼으로 닫았을 때 모달용 히스토리 엔트리 정리
+    if (wasOpen && !FH._closingByPop && g.history && g.history.state && g.history.state.fhModal) {
+      try { g.history.back(); } catch (e) {}
+    }
+  };
   FH.confirm = function (msg, okLabel) {
     return new Promise(res => {
       FH.modal(`<h3>확인</h3><p>${FH.esc(msg)}</p><div class="row end"><button class="btn" data-act="cf.no">취소</button><button class="btn danger" data-act="cf.ok">${FH.esc(okLabel || '확인')}</button></div>`);
@@ -2996,22 +3020,22 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
   FH.actions['ui.tab'] = el => {
     const next = el.dataset.tab;
     if (FH.ui.tab === next) {
-      // 이미 활성화된 하단 탭을 다시 누르면 상세/서브페이지 닫고 맨 위로
       if (next === 'ency') { if (FH.ui.q.ency) FH.ui.q.ency.id = null; if (FH.ui.q.play) FH.ui.q.play.id = null; }
       if (next === 'more') FH.ui.sub.more = '';
       FH.render();
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
-    FH.pushNav();
     FH.ui.tab = next;
+    FH.pushRoute(next);
     FH.render();
     window.scrollTo(0, 0);
   };
   FH.actions['ui.sub'] = el => {
     const grp = el.dataset.group, sub = el.dataset.sub;
-    if (FH.ui.sub[grp] !== sub) FH.pushNav();
+    const changed = FH.ui.sub[grp] !== sub;
     FH.ui.sub[grp] = sub;
+    if (changed) FH.pushRoute(`${grp}-${sub}`);
     FH.render();
   };
   FH.subTabs = (group, items, def) => { const cur = FH.ui.sub[group] || def || items[0][0]; return `<div class="subtabs" role="tablist">${items.map(([k, l]) => `<button role="tab" aria-selected="${cur === k}" class="${cur === k ? 'on' : ''}" data-act="ui.sub" data-group="${group}" data-sub="${k}">${l}</button>`).join('')}</div>`; };
@@ -3021,7 +3045,7 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
   FH.sources = list => !list || !list.length ? '' : `<div class="src"><b>근거·출처</b><ul>${list.map(s => `<li>${s.url ? `<a href="${FH.esc(s.url)}" target="_blank" rel="noopener noreferrer">${FH.esc(s.org)} · ${FH.esc(s.title)}</a>` : `${FH.esc(s.org)} · ${FH.esc(s.title)}`} <small>(기준 ${FH.esc(s.asOf || '')})</small></li>`).join('')}</ul></div>`;
   FH.list = (arr, cls) => arr && arr.length ? `<ul class="${cls || 'ul'}">${arr.map(x => `<li>${FH.esc(x)}</li>`).join('')}</ul>` : '';
 
-  /* ---- 즐겨찾기 (record type 'favorite', id fav_<kind>_<itemId>) ---- */
+  /* ---- 즐겨찾기 ---- */
   FH.isFav = (kind, id) => { const r = FH.store.get(`fav_${kind}_${id}`); return !!(r && !r.deleted); };
   FH.toggleFav = (kind, id) => { const rid = `fav_${kind}_${id}`; if (FH.isFav(kind, id)) FH.store.remove(rid); else FH.store.put('favorite', { kind, itemId: id }, { id: rid }); };
   FH.favBtn = (kind, id) => `<button class="star ${FH.isFav(kind, id) ? 'on' : ''}" data-act="fav.toggle" data-kind="${kind}" data-id="${FH.esc(id)}" aria-label="즐겨찾기" aria-pressed="${FH.isFav(kind, id)}">${FH.isFav(kind, id) ? '★' : '☆'}</button>`;
@@ -3034,22 +3058,24 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
     let html; try { html = v ? v.render() : ''; } catch (e) { console.error(e); html = `<div class="card"><h3>화면을 그리지 못했어요</h3><p>${FH.esc(e.message)}</p></div>`; }
     main.innerHTML = html;
     document.getElementById('nav').innerHTML = TABS.map(([k, l, i]) => `<button data-act="ui.tab" data-tab="${k}" class="${FH.ui.tab === k ? 'on' : ''}" aria-current="${FH.ui.tab === k}"><span aria-hidden="true">${i}</span>${l}</button>`).join('');
-    const sb = document.getElementById('syncbadge'); if (sb) sb.textContent = FH.syncLabel ? FH.syncLabel() : '';
+    const sb = document.getElementById('syncbadge'); if (sb) sb.textContent = (FH.syncLabel ? FH.syncLabel() : '') + ` · v${FH.VERSION}`;
     if (v && v.bind) v.bind(main);
     if (keepScroll) window.scrollTo(0, y);
   };
   FH.boot = function (store) {
     FH.store = store;
     FH.syncThemeColor();
-    // 뒤로가기 한 번에 PWA 종료 방지: 초기 히스토리 가드 세팅
+    // 1. 부팅 시에는 replaceState만 호출 (pushState 금지 -> 크롬 스킵 방지)
     try {
       if (g.history && typeof g.history.replaceState === 'function') {
-        g.history.replaceState({ fhGuard: 'root' }, '');
-        g.history.pushState({ fhGuard: 'active' }, '');
+        g.history.replaceState({ fhBase: true, fhSeq: 0, snap: snapState() }, '', '#today');
       }
     } catch (e) {}
+    // 2. 첫 사용자 터치/클릭 시점에 루트 버퍼(#home)를 실제 사용자 제스처 안에서 등록!
+    document.addEventListener('pointerdown', armRootGuard, { capture: true, passive: true });
+    document.addEventListener('click', armRootGuard, { capture: true });
     if (typeof g.addEventListener === 'function') {
-      g.addEventListener('popstate', () => { FH.handleBack(); });
+      g.addEventListener('popstate', FH.onPopState);
     }
     document.addEventListener('click', e => {
       const el = e.target.closest('[data-act]'); if (!el) return;
@@ -3432,8 +3458,8 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
   };
   A['today.recRefresh'] = () => { tq().recSeed = (tq().recSeed || 0) + 1; FH.render(true); };
   A['today.searchClear'] = () => { tq().q = ''; FH.render(true); };
-  A['today.goDev'] = el => { FH.pushNav(); FH.ui.child = el.dataset.cid; FH.ui.tab = 'dev'; FH.ui.sub.dev = el.dataset.sub; FH.render(); window.scrollTo(0, 0); };
-  A['today.goFood'] = () => { FH.pushNav(); FH.ui.tab = 'food'; FH.ui.sub.food = 'plan'; FH.render(); window.scrollTo(0, 0); };
+  A['today.goDev'] = el => { FH.ui.child = el.dataset.cid; FH.ui.tab = 'dev'; FH.ui.sub.dev = el.dataset.sub; FH.pushRoute('dev-' + el.dataset.sub); FH.render(); window.scrollTo(0, 0); };
+  A['today.goFood'] = () => { FH.ui.tab = 'food'; FH.ui.sub.food = 'plan'; FH.pushRoute('food-plan'); FH.render(); window.scrollTo(0, 0); };
   A['today.memoAdd'] = f => { const t = (FH.form(f).text || '').trim(); if (!t) return; FH.store.put('memo', { text: t }); FH.render(true); };
   A['today.routineAdd'] = f => { const t = (FH.form(f).title || '').trim(); if (!t) return; FH.store.put('routine', { title: t, lastDone: '' }); FH.render(true); };
   A['today.routineToggle'] = el => { const r = FH.store.get(el.dataset.id); if (!r) return; FH.store.put('routine', { ...r.data, lastDone: el.checked ? FH.today() : '' }, { id: r.id }); FH.render(true); };
@@ -3915,7 +3941,7 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
   A['ency.cat'] = el => { const s = E(); s.cat = el.value; s.n = 60; FH.render(true); };
   A['ency.flag'] = el => { const s = E(); s[el.dataset.k] = !s[el.dataset.k]; s.n = 60; FH.render(true); };
   A['ency.more'] = () => { E().n += 60; FH.render(true); };
-  A['ency.open'] = el => { FH.pushNav(); E().id = el.dataset.id; FH.ui.tab = 'ency'; FH.ui.sub.ency = 'ency'; FH.render(); top(); };
+  A['ency.open'] = el => { E().id = el.dataset.id; FH.ui.tab = 'ency'; FH.ui.sub.ency = 'ency'; FH.pushRoute('ency-' + el.dataset.id); FH.render(); top(); };
   A['ency.back'] = () => { E().id = null; FH.render(true); };
   A['ency.noteStatus'] = el => {
     if (!can()) return;
@@ -3934,7 +3960,7 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
   A['play.f'] = el => { const s = P(); s[el.dataset.k] = el.value; s.n = 40; FH.render(true); };
   A['play.fav'] = () => { const s = P(); s.fav = !s.fav; s.n = 40; FH.render(true); };
   A['play.more'] = () => { P().n += 40; FH.render(true); };
-  A['play.open'] = el => { FH.pushNav(); P().id = el.dataset.id; FH.ui.tab = 'ency'; FH.ui.sub.ency = 'play'; FH.render(); top(); };
+  A['play.open'] = el => { P().id = el.dataset.id; FH.ui.tab = 'ency'; FH.ui.sub.ency = 'play'; FH.pushRoute('play-' + el.dataset.id); FH.render(); top(); };
   A['play.back'] = () => { P().id = null; FH.render(true); };
 })(window);
 
@@ -4422,7 +4448,7 @@ ${can() ? `<div class="card alert"><h3>앱 초기화</h3><p class="sm">이 기�
 
   /* ---------- 액션 ---------- */
   const A = FH.actions;
-  A['more.go'] = el => { if ((FH.ui.sub.more || '') !== (el.dataset.sec || '')) FH.pushNav(); FH.ui.sub.more = el.dataset.sec || ''; FH.render(); window.scrollTo(0, 0); };
+  A['more.go'] = el => { const sec = el.dataset.sec || ''; const changed = (FH.ui.sub.more || '') !== sec; FH.ui.sub.more = sec; if (changed) FH.pushRoute(sec ? 'more-' + sec : 'more'); FH.render(); window.scrollTo(0, 0); };
 
   /* -- 병원 방문 -- */
   let vp = null; // 편집 중 상태 {id, keep:[{id,name}], adds:[{id,name,blob,url}], removed:[id]}
@@ -4785,12 +4811,21 @@ ${can() ? `<div class="card alert"><h3>앱 초기화</h3><p class="sm">이 기�
   const store = g.FHStore.createStore({ onError: () => FH.toast('저장 공간이 부족해요. 더보기에서 백업을 내려받아 주세요.', 5000) });
   FH.onReady(() => {
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+      let hadController = !!navigator.serviceWorker.controller;
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (hadController && !reloaded) {
+          reloaded = true;
+          location.reload();
+        }
+      });
       navigator.serviceWorker.register('./sw.js').then(reg => {
+        reg.update().catch(() => {});
         reg.addEventListener('updatefound', () => {
           const nw = reg.installing; if (!nw) return;
           nw.addEventListener('statechange', () => {
             if (nw.state === 'installed' && navigator.serviceWorker.controller) {
-              FH.toast('새 버전(V3.2)이 준비됐어요. 새로고침하면 적용돼요.', 5000);
+              FH.toast('새 버전(v3.2.1)을 적용하고 있어요...', 2500);
             }
           });
         });
