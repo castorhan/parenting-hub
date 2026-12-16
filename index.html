@@ -2709,14 +2709,31 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
     return g.DATA.checkups.map(c => { const win = windowOf(c, child.birth); const rec = done[c.id]; return { item: c, win, record: rec || null, status: windowStatus(win, today, !!rec) }; })
       .sort((a, b) => (a.win.start < b.win.start ? -1 : 1));
   }
-  function vaccinePlan(child, today, doneRecords) {
+  function vaccinePlan(child, today, doneRecords, choices) {
     if (!child || !D.parse(child.birth)) return [];
     const done = {}; (doneRecords || []).forEach(r => { if (!r.deleted && r.data && r.data.doseKey) done[r.data.doseKey] = r; });
+    const doneKeys = Object.keys(done);
+    const hasDone = prefix => doneKeys.some(k => k.startsWith(prefix + ':'));
+    const ch = choices || {};
+    const skip = new Set();
+    // 로타바이러스(RV1 2회 vs RV5 3회) 택1
+    const rota = ch.rota || (hasDone('rv1') && !hasDone('rv5') ? 'rv1' : hasDone('rv5') && !hasDone('rv1') ? 'rv5' : '');
+    if (rota === 'rv1') skip.add('rv5');
+    else if (rota === 'rv5') skip.add('rv1');
+    // 일본뇌염(IJEV 사백신 5회 vs LJEV 생백신 2회) 택1
+    const je = ch.je || (hasDone('ijev') && !hasDone('ljev') ? 'ijev' : hasDone('ljev') && !hasDone('ijev') ? 'ljev' : '');
+    if (je === 'ijev') skip.add('ljev');
+    else if (je === 'ljev') skip.add('ijev');
+    // 고위험군 전용 백신(PPSV)은 별도 선택하거나 이미 기록한 경우에만 표시
+    if (!ch.ppsv && !hasDone('ppsv')) skip.add('ppsv');
     const out = [];
-    g.DATA.vaccines.forEach(v => v.doses.forEach(d => {
-      const key = v.id + ':' + d.id; const win = windowOf(d, child.birth); const rec = done[key];
-      out.push({ vaccine: v, dose: d, key, win: { start: win.start, end: d.toMonths == null ? null : win.end }, record: rec || null, status: windowStatus({ start: win.start, end: d.toMonths == null ? null : win.end }, today, !!rec) });
-    }));
+    g.DATA.vaccines.forEach(v => {
+      if (skip.has(v.id)) return;
+      v.doses.forEach(d => {
+        const key = v.id + ':' + d.id; const win = windowOf(d, child.birth); const rec = done[key];
+        out.push({ vaccine: v, dose: d, key, win: { start: win.start, end: d.toMonths == null ? null : win.end }, record: rec || null, status: windowStatus({ start: win.start, end: d.toMonths == null ? null : win.end }, today, !!rec) });
+      });
+    });
     return out.sort((a, b) => (a.win.start < b.win.start ? -1 : 1));
   }
   function upcoming(plan, withinDays, today) { return plan.filter(p => p.status === 'now' || (p.status === 'soon' && D.diffDays(today, p.win.start) <= withinDays)); }
@@ -2864,7 +2881,7 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
 (function (g) {
   const D = g.FHDates;
   const FH = g.FH = {
-    VERSION: '3.2.3',
+    VERSION: '3.3.0',
     views: {}, actions: {},
     ui: { tab: 'today', sub: {}, child: 'all', q: {}, open: {} },
     mods: [], _seq: 0, _armed: false, _closingByPop: false
@@ -2954,6 +2971,43 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
     }
     return 'noop';
   };
+
+  /* ---- 공통 유연 날짜 입력 (YYYYMMDD / YYMMDD / YYYY-MM-DD + 달력 + 원터치 버튼) ---- */
+  FH.parseFlexDate = function (raw, opts) {
+    opts = opts || {};
+    const s = String(raw == null ? '' : raw).trim();
+    if (!s) {
+      if (opts.required) throw new Error((opts.label || '날짜') + '를 입력해 주세요.');
+      return '';
+    }
+    const digits = s.replace(/[^0-9]/g, '');
+    if (digits.length === 8) {
+      const iso = `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6, 8)}`;
+      if (D.parse(iso)) return iso;
+    }
+    if (digits.length === 6) {
+      const iso = `20${digits.slice(0, 2)}-${digits.slice(2, 4)}-${digits.slice(4, 6)}`;
+      if (D.parse(iso)) return iso;
+    }
+    if (D.parse(s)) return s;
+    throw new Error((opts.label || '날짜') + ' 형식을 확인해 주세요 (예: 20240515 또는 240515).');
+  };
+  FH.dateField = function (name, val, opts) {
+    opts = opts || {};
+    const fid = 'df_' + name + '_' + Math.random().toString(36).slice(2, 6);
+    const ph = opts.placeholder || (opts.required ? '예: 20240515 또는 240515' : '예: 20240515 (비워도 됨)');
+    const presets = opts.presets || (opts.required ? [['오늘', 0]] : [['오늘', 0], ['비우기', null]]);
+    const pbtns = presets.map(([lb, off]) => {
+      const v = off === null ? '' : D.addDays(FH.today(), off);
+      return `<button type="button" class="btn sm ${off === null ? 'ghost' : ''}" data-act="ui.dateSet" data-target="${fid}" data-v="${v}">${FH.esc(lb)}</button>`;
+    }).join('');
+    return `<div class="row" style="gap:6px">
+      <input id="${fid}" class="grow" name="${FH.esc(name)}" inputmode="numeric" placeholder="${FH.esc(ph)}" value="${FH.esc(val || '')}" ${opts.required ? 'required' : ''}>
+      <input type="date" aria-label="달력에서 선택" style="width:46px;padding:6px;flex:0 0 46px" value="${FH.esc(D.parse(val) ? val : '')}" data-change="ui.datePick" data-target="${fid}">
+    </div>${pbtns ? `<div class="row" style="gap:5px;margin-top:5px">${pbtns}</div>` : ''}`;
+  };
+  FH.actions['ui.datePick'] = el => { const inp = document.getElementById(el.dataset.target); if (inp) inp.value = el.value; };
+  FH.actions['ui.dateSet'] = el => { const inp = document.getElementById(el.dataset.target); if (inp) inp.value = el.dataset.v || ''; };
 
   /* ---- 아이 ---- */
   FH.children = function () {
@@ -3352,7 +3406,7 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
       const ck = R.checkupPlan(c, today, FH.store.list('checkup', { childId: c.id }))
         .filter(p => p.status === 'now' || p.status === 'soon' || p.status === 'overdue')
         .map(p => ({ child: c, kind: '검진', title: p.item.label, start: p.win.start, end: p.win.end, status: p.status }));
-      const vc = R.vaccinePlan(c, today, FH.store.list('vaccine', { childId: c.id }))
+      const vchRec = FH.store.get('vchoice_' + c.id); const vch = (vchRec && !vchRec.deleted && vchRec.data) || {}; const vc = R.vaccinePlan(c, today, FH.store.list('vaccine', { childId: c.id }), vch)
         .filter(p => p.status === 'now' || p.status === 'soon' || p.status === 'overdue')
         .map(p => ({ child: c, kind: '접종', title: `${p.vaccine.name} ${p.dose.label}`, start: p.win.start, end: p.win.end, status: p.status }));
       out.push(...ck, ...vc);
@@ -3667,7 +3721,7 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
         r.data.height ? `키 ${r.data.height}cm${pctBadge('height', r.data.height)}` : '',
         r.data.weight ? `몸무게 ${r.data.weight}kg${pctBadge('weight', r.data.weight)}` : '',
         r.data.head ? `머리둘레 ${r.data.head}cm${pctBadge('head', r.data.head)}` : ''
-      ].filter(Boolean).join(' · ')}</div>${r.data.note ? `<div class="mu sm">${esc(r.data.note)}</div>` : ''}</div>${can() ? `<button class="btn sm" data-act="dev.del" data-id="${esc(r.id)}">삭제</button>` : ''}</div>`;
+      ].filter(Boolean).join(' · ')}</div>${r.data.note ? `<div class="mu sm">${esc(r.data.note)}</div>` : ''}</div>${can() ? `<div class="row" style="gap:4px;flex-shrink:0"><button class="btn sm" data-act="dev.gedit" data-id="${esc(r.id)}">수정</button><button class="btn sm ghost" data-act="dev.del" data-id="${esc(r.id)}">삭제</button></div>` : ''}</div>`;
     }).join('');
 
     return `${pctHtml}${charts}${calcBox}${refTable}<div class="card"><div class="row sp"><h3>성장 기록 (${rows.length})</h3>${can() ? `<button class="btn sm pri" data-act="dev.gadd" data-cid="${esc(c.id)}">+ 기록 추가</button>` : ''}</div>${list || '<p class="mu sm">아직 성장 기록이 없어요.</p>'}</div>`;
@@ -3678,7 +3732,9 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
     const overdue = items.filter(x => x.status === 'overdue');
     const pct = items.length ? Math.round(done / items.length * 100) : 0;
     const meta = (g.DATA && g.DATA.scheduleMeta) || {};
-    const cards = items.map(x => {
+    const hideDone = !!(FH.ui.q.schedHideDone && FH.ui.q.schedHideDone[kind]);
+    const shown = hideDone ? items.filter(x => x.status !== 'done') : items;
+    const cards = shown.map(x => {
       const [lb, cl] = ST_TAG[x.status] || ['', ''];
       const doneTxt = x.status === 'done' ? (x.doneDate ? ` · 완료 ${esc(FH.fmtDate(x.doneDate))}` : ' · 완료(날짜 미입력)') : '';
       return `<div class="item"><div class="grow"><b>${esc(x.title)}</b> <span class="tag ${cl}">${lb}</span>
@@ -3691,10 +3747,10 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
     const bulkBtn = can() && overdue.length >= 2
       ? `<div class="row sp" style="margin-top:8px"><span class="mu sm">권장 시기가 지난 항목이 ${overdue.length}건 있어요.</span><button class="btn sm" data-act="dev.bulkOverdue" data-kind="${kind}" data-cid="${esc(c.id)}">지난 ${overdue.length}건 일괄 완료</button></div>`
       : '';
-    return `<div class="card"><div class="row sp"><b>완료 ${done}/${items.length}</b><span class="mu sm">${pct}%</span></div><div class="prog"><i style="width:${pct}%"></i></div>
+    return `<div class="card"><div class="row sp"><b>완료 ${done}/${items.length} (${pct}%)</b><button class="chip sm ${hideDone ? 'on' : ''}" data-act="dev.toggleDone" data-kind="${kind}">${hideDone ? '전체 보기' : '미완료만 보기'}</button></div><div class="prog"><i style="width:${pct}%"></i></div>
       ${bulkBtn}
       <p class="note">${esc(meta.disclaimer || '참고 일정이며 실제 접종·검진 시기는 의료기관 안내를 따르세요.')}</p></div>
-      <div class="card">${cards || '<p class="mu">생년월일을 입력하면 일정이 계산돼요.</p>'}</div>${FH.sources(src)}`;
+      <div class="card">${cards || (hideDone && items.length ? '<p class="mu sm">남은 미완료 항목이 없어요! 🎉</p>' : '<p class="mu">생년월일을 입력하면 일정이 계산돼요.</p>')}</div>${FH.sources(src)}`;
   }
 
   function checkups(c) {
@@ -3714,9 +3770,33 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
     return schedList(c, 'checkup', items, srcs.slice(2));
   }
 
+  function getVChoice(cid) {
+    const r = FH.store.get('vchoice_' + cid);
+    return (r && !r.deleted && r.data) || { rota: '', je: '' };
+  }
   function vaccines(c) {
     const recs = FH.store.list('vaccine', { childId: c.id });
-    const plan = R ? R.vaccinePlan(c, FH.today(), recs) : [];
+    const vc = getVChoice(c.id);
+    const doneKeys = recs.filter(r => !r.deleted && r.data && r.data.doseKey).map(r => r.data.doseKey);
+    const effRota = vc.rota || (doneKeys.some(k => k.startsWith('rv1:')) && !doneKeys.some(k => k.startsWith('rv5:')) ? 'rv1' : doneKeys.some(k => k.startsWith('rv5:')) && !doneKeys.some(k => k.startsWith('rv1:')) ? 'rv5' : '');
+    const effJe = vc.je || (doneKeys.some(k => k.startsWith('ijev:')) && !doneKeys.some(k => k.startsWith('ljev:')) ? 'ijev' : doneKeys.some(k => k.startsWith('ljev:')) && !doneKeys.some(k => k.startsWith('ijev:')) ? 'ljev' : '');
+    const choiceBox = `<div class="card" style="padding:12px">
+      <div class="sm" style="font-weight:700;margin-bottom:6px">선택 백신 종류 설정 <span class="mu" style="font-weight:400">(선택한 종류만 일정에 표시돼요)</span></div>
+      <div class="row" style="gap:6px;margin-bottom:6px"><span class="sm mu" style="min-width:68px">로타바이러스</span>
+        <button class="chip sm ${effRota === 'rv1' ? 'on' : ''}" data-act="dev.vchoice" data-cid="${esc(c.id)}" data-grp="rota" data-v="rv1" ${can() ? '' : 'disabled'}>로타릭스(2회)</button>
+        <button class="chip sm ${effRota === 'rv5' ? 'on' : ''}" data-act="dev.vchoice" data-cid="${esc(c.id)}" data-grp="rota" data-v="rv5" ${can() ? '' : 'disabled'}>로타텍(3회)</button>
+        <button class="chip sm ${effRota === '' ? 'on' : ''}" data-act="dev.vchoice" data-cid="${esc(c.id)}" data-grp="rota" data-v="" ${can() ? '' : 'disabled'}>둘 다 보기</button>
+      </div>
+      <div class="row" style="gap:6px"><span class="sm mu" style="min-width:68px">일본뇌염</span>
+        <button class="chip sm ${effJe === 'ijev' ? 'on' : ''}" data-act="dev.vchoice" data-cid="${esc(c.id)}" data-grp="je" data-v="ijev" ${can() ? '' : 'disabled'}>사백신(5회)</button>
+        <button class="chip sm ${effJe === 'ljev' ? 'on' : ''}" data-act="dev.vchoice" data-cid="${esc(c.id)}" data-grp="je" data-v="ljev" ${can() ? '' : 'disabled'}>생백신(2회)</button>
+        <button class="chip sm ${effJe === '' ? 'on' : ''}" data-act="dev.vchoice" data-cid="${esc(c.id)}" data-grp="je" data-v="" ${can() ? '' : 'disabled'}>둘 다 보기</button>
+      </div>
+      <div class="row" style="gap:6px;margin-top:6px"><span class="sm mu" style="min-width:68px">고위험군</span>
+        <button class="chip sm ${vc.ppsv ? 'on' : ''}" data-act="dev.vchoice" data-cid="${esc(c.id)}" data-grp="ppsv" data-v="${vc.ppsv ? '' : '1'}" ${can() ? '' : 'disabled'}>PPSV(폐렴구균 다당질) ${vc.ppsv ? '표시 중' : '숨김'}</button>
+      </div>
+    </div>`;
+    const plan = R ? R.vaccinePlan(c, FH.today(), recs, vc) : [];
     const items = plan.map(p => ({
       id: p.key,
       title: `${p.vaccine.name} ${p.dose.label}`,
@@ -3728,7 +3808,7 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
       recNote: p.record && p.record.data && p.record.data.note
     }));
     const srcs = (g.DATA && g.DATA.scheduleMeta && g.DATA.scheduleMeta.sources) || [];
-    return schedList(c, 'vaccine', items, srcs.slice(0, 2));
+    return choiceBox + schedList(c, 'vaccine', items, srcs.slice(0, 2));
   }
 
   function stages(c) {
@@ -3807,21 +3887,37 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
     if (Number(gs.calcHd) > 0) { const r = std.getRefRow(sex, 'head', m); res.push(gaugeCard('머리둘레', Number(gs.calcHd), 'cm', std.estimatePercentile(Number(gs.calcHd), r), r)); }
     out.innerHTML = res.length ? res.join('') : '<p class="mu sm" style="margin-top:8px">키·몸무게·머리둘레 중 하나 이상을 입력하면 바로 백분위를 계산해요.</p>';
   };
-  A['dev.gadd'] = el => {
-    const cid = el.dataset.cid;
-    FH.modal(`<h3>성장 기록 추가</h3><form data-submit="dev.gsave"><input type="hidden" name="cid" value="${esc(cid)}">
-      <label>측정일</label><input type="date" name="date" value="${FH.today()}" required>
-      <div class="grid2"><div><label>키 (cm)</label><input type="number" step="0.1" min="20" max="160" name="height"></div>
-      <div><label>몸무게 (kg)</label><input type="number" step="0.01" min="1" max="50" name="weight"></div></div>
-      <label>머리둘레 (cm, 선택)</label><input type="number" step="0.1" min="20" max="65" name="head">
-      <label>메모 (선택)</label><input name="note" maxlength="100">
+  function openGrowthModal(cid, rec) {
+    const d = (rec && rec.data) || {};
+    FH.modal(`<h3>${rec ? '성장 기록 수정' : '성장 기록 추가'}</h3><form data-submit="dev.gsave"><input type="hidden" name="rid" value="${esc(rec ? rec.id : '')}"><input type="hidden" name="cid" value="${esc(cid)}">
+      <label>측정일 *</label>${FH.dateField('date', d.date || FH.today(), { required: true, label: '측정일' })}
+      <div class="grid2" style="margin-top:8px"><div><label>키 (cm)</label><input type="number" step="0.1" min="20" max="160" name="height" value="${esc(d.height != null ? d.height : '')}"></div>
+      <div><label>몸무게 (kg)</label><input type="number" step="0.01" min="1" max="50" name="weight" value="${esc(d.weight != null ? d.weight : '')}"></div></div>
+      <label>머리둘레 (cm, 선택)</label><input type="number" step="0.1" min="20" max="65" name="head" value="${esc(d.head != null ? d.head : '')}">
+      <label>메모 (선택)</label><input name="note" maxlength="100" value="${esc(d.note || '')}">
       <div class="row end" style="margin-top:12px"><button type="button" class="btn" data-act="modal.close">취소</button><button class="btn pri">저장</button></div></form>`);
-  };
+  }
+  A['dev.gadd'] = el => openGrowthModal(el.dataset.cid, null);
+  A['dev.gedit'] = el => { const r = FH.store.get(el.dataset.id); if (r) openGrowthModal(r.childId, r); };
   A['dev.gsave'] = f => {
     const v = FH.form(f);
+    const dt = FH.parseFlexDate(v.date, { required: true, label: '측정일' });
     if (!v.height && !v.weight && !v.head) throw new Error('키, 몸무게, 머리둘레 중 하나 이상 입력해 주세요.');
-    FH.store.put('growth', { date: v.date, height: v.height ? Number(v.height) : null, weight: v.weight ? Number(v.weight) : null, head: v.head ? Number(v.head) : null, note: (v.note || '').trim() }, { childId: v.cid });
+    const opt = v.rid ? { id: v.rid, childId: v.cid } : { childId: v.cid };
+    FH.store.put('growth', { date: dt, height: v.height ? Number(v.height) : null, weight: v.weight ? Number(v.weight) : null, head: v.head ? Number(v.head) : null, note: (v.note || '').trim() }, opt);
     FH.closeModal(); FH.toast('저장했어요.'); FH.render(true);
+  };
+  A['dev.toggleDone'] = el => {
+    FH.ui.q.schedHideDone = FH.ui.q.schedHideDone || {};
+    FH.ui.q.schedHideDone[el.dataset.kind] = !FH.ui.q.schedHideDone[el.dataset.kind];
+    FH.render(true);
+  };
+  A['dev.vchoice'] = el => {
+    const { cid, grp, v } = el.dataset;
+    const prev = getVChoice(cid);
+    const next = Object.assign({}, prev, { [grp]: v });
+    FH.store.put('setting', next, { id: 'vchoice_' + cid, childId: cid });
+    FH.toast('선택 백신 기준을 적용했어요.'); FH.render(true);
   };
   A['dev.quickDone'] = el => {
     const { kind, cid, iid } = el.dataset;
@@ -3833,7 +3929,7 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
     const { kind, cid } = el.dataset;
     const c = FH.child(cid); if (!c || !R) return;
     const recs = FH.store.list(kind, { childId: cid });
-    const plan = kind === 'checkup' ? R.checkupPlan(c, FH.today(), recs) : R.vaccinePlan(c, FH.today(), recs);
+    const plan = kind === 'checkup' ? R.checkupPlan(c, FH.today(), recs) : R.vaccinePlan(c, FH.today(), recs, getVChoice(cid));
     const over = plan.filter(p => p.status === 'overdue');
     if (!over.length) return;
     if (!(await FH.confirm(`시기 지난 ${over.length}건을 날짜 미입력 상태로 한 번에 완료 처리할까요? (나중에 개별 수정·취소할 수 있어요)`, '일괄 완료'))) return;
@@ -4223,7 +4319,7 @@ P('p084','눈 감고 냄새 맞히기','sensory',48,72,15,2,['귤·레몬 껍질
       <label for="fn">이름 (직접 입력 시 필수)</label><input id="fn" name="name" value="${e(d.name || '')}" maxlength="40">
       <div class="grid2"><div><label for="fqty">수량</label><input id="fqty" name="qty" type="number" step="any" min="0" value="${e(d.qty == null ? '' : d.qty)}"></div>
       <div><label for="fu">단위</label><input id="fu" name="unit" value="${e(d.unit || '')}" maxlength="8" placeholder="g, 개"></div></div>
-      <label for="fe">소비기한</label><input id="fe" name="expiry" type="date" value="${e(d.expiry || '')}">
+      <label>소비기한 (선택)</label>${FH.dateField("expiry", d.expiry || "", { label: "소비기한", presets: [["+3일", 3], ["+7일", 7], ["+14일", 14], ["+30일", 30], ["없음", null]] })}
       <label for="fpl">보관 위치</label><select id="fpl" name="place">${PLACE.map(p => `<option ${d.place === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
       <div class="row end"><button type="button" class="btn" data-act="modal.close">취소</button><button class="btn pri" type="submit">저장</button></div></form>`;
   }
@@ -4527,12 +4623,12 @@ ${can() ? `<div class="card alert"><h3>앱 초기화</h3><p class="sm">이 기�
     const meds = (d.meds && d.meds.length ? d.meds : [{}]).concat([{}]);
     FH.modal(`<h3>${rec ? '방문 기록 수정' : '방문 기록 추가'}</h3><form data-submit="visit.save"><input type="hidden" name="rid" value="${esc(vp.id)}">
 <label>아이 *</label><select name="childId" required><option value="">선택해 주세요</option>${cs.map(c => `<option value="${esc(c.id)}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
-<label>방문일 *</label><input type="date" name="date" required value="${esc(d.date)}">
+<label>방문일 *</label>${FH.dateField("date", d.date, { required: true, label: "방문일" })}
 <label>증상</label><textarea name="symptom" maxlength="500">${esc(d.symptom)}</textarea>
 <label>증상 시작 시각</label><input type="datetime-local" name="symptomStart" value="${esc(d.symptomStart)}">
 <label>진단명</label><input name="diagnosis" maxlength="100" value="${esc(d.diagnosis)}">
 <h4>처방 약 <span class="mu sm">(의사·약사가 안내한 내용을 그대로 적어 주세요. 앱은 용량을 계산하거나 안내하지 않아요)</span></h4><div id="med-rows">${meds.map(medRow).join('')}</div><button type="button" class="btn sm" data-act="visit.medadd">+ 약 추가</button>
-<label>다음 진료일</label><input type="date" name="nextVisit" value="${esc(d.nextVisit)}">
+<label>다음 진료일 (선택)</label>${FH.dateField("nextVisit", d.nextVisit, { label: "다음 진료일", presets: [["+3일", 3], ["+7일", 7], ["+14일", 14], ["비우기", null]] })}
 <label>의사에게 물을 질문</label><textarea name="questions" maxlength="500">${esc(d.questions)}</textarea>
 <label>메모</label><textarea name="note" maxlength="1000">${esc(d.note)}</textarea>
 <h4>사진</h4><p class="note">JPG·PNG·WebP, 한 장 5MB 이하. 올리기 전에 긴 변 1600px 로 줄여 저장해요.</p><input type="file" accept="image/jpeg,image/png,image/webp" multiple data-change="visit.pick" aria-label="사진 선택"><div id="vp-list" class="row" style="margin-top:8px"></div>
@@ -4569,12 +4665,12 @@ ${can() ? `<div class="card alert"><h3>앱 초기화</h3><p class="sm">이 기�
     if (!can() || !vp) return;
     const fd = new FormData(form); const v = k => String(fd.get(k) || '').trim();
     if (!v('childId')) throw new Error('아이를 선택해 주세요.');
-    if (!D.parse(v('date'))) throw new Error('방문일을 입력해 주세요.');
+    const vDate = FH.parseFlexDate(v('date'), { required: true, label: '방문일' }); const vNext = FH.parseFlexDate(v('nextVisit'), { label: '다음 진료일' });
     const names = fd.getAll('medName'), periods = fd.getAll('medPeriod');
     const meds = names.map((n, i) => ({ name: String(n).trim(), period: String(periods[i] || '').trim() })).filter(m => m.name || m.period);
     const rid = vp.id; const added = [];
     try { for (const p of vp.adds) { await g.FHPhotos.put(rid, p.id, p.blob); added.push({ id: p.id, name: p.name }); } } catch (e) { throw new Error('사진을 저장하지 못했어요: ' + e.message); }
-    const data = { date: v('date'), symptom: v('symptom'), symptomStart: v('symptomStart'), diagnosis: v('diagnosis'), meds, nextVisit: D.parse(v('nextVisit')) ? v('nextVisit') : '', questions: v('questions'), note: v('note'), photos: vp.keep.concat(added) };
+    const data = { date: vDate, symptom: v('symptom'), symptomStart: v('symptomStart'), diagnosis: v('diagnosis'), meds, nextVisit: vNext, questions: v('questions'), note: v('note'), photos: vp.keep.concat(added) };
     FH.store.put('visit', data, { id: rid, childId: v('childId') });
     for (const pid of vp.removed) { try { await g.FHPhotos.remove(rid, pid); } catch (e) { console.warn(e); } }
     vp = null; revoke('modal'); FH.closeModal(); FH.toast('저장했어요.'); FH.render(true);
@@ -4591,7 +4687,7 @@ ${can() ? `<div class="card alert"><h3>앱 초기화</h3><p class="sm">이 기�
     const AL = (g.DATA && g.DATA.allergens) || {}; const have = new Set(d.allergies || []);
     FH.modal(`<h3>${rec ? '아이 정보 수정' : '아이 추가'}</h3><form data-submit="child.save"><input type="hidden" name="rid" value="${esc(rec ? rec.id : '')}">
 <label>이름(별명) *</label><input name="name" required maxlength="30" value="${esc(d.name)}">
-<label>생년월일 *</label><input type="date" name="birth" required value="${esc(d.birth)}">
+<label>생년월일 *</label>${FH.dateField("birth", d.birth, { required: true, label: "생년월일", placeholder: "예: 20240515 또는 240515", presets: [] })}
 <label>성별 (선택)</label><select name="sex"><option value="">선택 안 함</option><option value="male" ${d.sex === 'male' ? 'selected' : ''}>남아</option><option value="female" ${d.sex === 'female' ? 'selected' : ''}>여아</option></select>
 <h4>알레르기</h4><p class="note">진단받았거나 반응이 있었던 식품을 체크해 주세요. 체크한 식품은 식단·추천에서 먼저 막아요.</p>
 <div class="grid2">${Object.keys(AL).map(k => `<label class="inline"><input type="checkbox" name="allergy" value="${esc(k)}" ${have.has(k) ? 'checked' : ''}>${esc(AL[k])}</label>`).join('')}</div>
@@ -4602,7 +4698,7 @@ ${can() ? `<div class="card alert"><h3>앱 초기화</h3><p class="sm">이 기�
   };
   A['child.save'] = form => {
     if (!can()) return;
-    const fd = new FormData(form); const name = String(fd.get('name') || '').trim(), birth = String(fd.get('birth') || '').trim();
+    const fd = new FormData(form); const name = String(fd.get('name') || '').trim(), birth = FH.parseFlexDate(fd.get('birth'), { required: true, label: '생년월일' });
     if (!name) throw new Error('이름을 입력해 주세요.');
     if (!D.parse(birth)) throw new Error('생년월일을 올바르게 입력해 주세요.');
     if (birth > FH.today()) throw new Error('생년월일이 오늘보다 늦어요.');
@@ -4890,7 +4986,7 @@ ${can() ? `<div class="card alert"><h3>앱 초기화</h3><p class="sm">이 기�
           const nw = reg.installing; if (!nw) return;
           nw.addEventListener('statechange', () => {
             if (nw.state === 'installed' && navigator.serviceWorker.controller) {
-              FH.toast('새 버전(v3.2.3)을 적용하고 있어요...', 2500);
+              FH.toast('새 버전(v3.3.0)을 적용하고 있어요...', 2500);
             }
           });
         });
